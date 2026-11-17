@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <mtl/statemachine/Observing.hpp>
 #include <mtl/statemachine/Table.hpp>
 #include <mtl/Typelist.hpp>
 
@@ -61,14 +62,25 @@ concept has_transition = requires(OBSERVER observer, MACHINE& machine) {
     observer.template onTransition<EVENT, TO>(machine);
 };
 
+// The edge form for a composite with the state inside it
+// (fsm::within), or else for its outer state: an observer not asking
+// for what is inside the composite sees the edge it saw before
+template<typename OBSERVER, typename FROM, typename TO, typename MACHINE>
+concept has_exit_from_outer = has_exit_from<OBSERVER, FROM, TO, MACHINE> ||
+                              has_exit_from<OBSERVER, FROM, outer_state_t<TO>, MACHINE>;
+
+template<typename OBSERVER, typename FROM, typename TO, typename MACHINE>
+concept has_enter_from_outer = has_enter_from<OBSERVER, FROM, TO, MACHINE> ||
+                               has_enter_from<OBSERVER, outer_state_t<FROM>, TO, MACHINE>;
+
 // Whether an observer has a hook for the edge, in either form
 template<typename OBSERVER, typename FROM, typename TO, typename MACHINE>
 concept has_exit_hook =
-    has_exit_from<OBSERVER, FROM, TO, MACHINE> || has_exit<OBSERVER, FROM, MACHINE>;
+    has_exit_from_outer<OBSERVER, FROM, TO, MACHINE> || has_exit<OBSERVER, FROM, MACHINE>;
 
 template<typename OBSERVER, typename FROM, typename TO, typename MACHINE>
 concept has_enter_hook =
-    has_enter_from<OBSERVER, FROM, TO, MACHINE> || has_enter<OBSERVER, TO, MACHINE>;
+    has_enter_from_outer<OBSERVER, FROM, TO, MACHINE> || has_enter<OBSERVER, TO, MACHINE>;
 
 template<typename OBSERVER, typename FROM, typename EVENT, typename TO, typename MACHINE>
 concept has_transition_hook = has_transition_from<OBSERVER, FROM, EVENT, TO, MACHINE> ||
@@ -110,6 +122,8 @@ void exitHook(OBSERVER& observer, MACHINE& machine)
 {
     if constexpr (has_exit_from<OBSERVER, FROM, TO, MACHINE>) {
         observer.template onExitFrom<FROM, TO>(machine);
+    } else if constexpr (has_exit_from<OBSERVER, FROM, outer_state_t<TO>, MACHINE>) {
+        observer.template onExitFrom<FROM, outer_state_t<TO>>(machine);
     } else if constexpr (has_exit<OBSERVER, FROM, MACHINE>) {
         observer.template onExit<FROM>(machine);
     }
@@ -120,6 +134,8 @@ void enterHook(OBSERVER& observer, MACHINE& machine)
 {
     if constexpr (has_enter_from<OBSERVER, FROM, TO, MACHINE>) {
         observer.template onEnterFrom<FROM, TO>(machine);
+    } else if constexpr (has_enter_from<OBSERVER, outer_state_t<FROM>, TO, MACHINE>) {
+        observer.template onEnterFrom<outer_state_t<FROM>, TO>(machine);
     } else if constexpr (has_enter<OBSERVER, TO, MACHINE>) {
         observer.template onEnter<TO>(machine);
     }

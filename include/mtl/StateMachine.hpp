@@ -72,9 +72,11 @@
  * Entering it constructs the child after the state's own entry and
  * transition hooks (the child's initial state is entered by the
  * child's constructor, hooks included: a trace reads parent line, then
- * child line); leaving it leaves the child's active state first - its
- * exit hooks with TO = mtl::nil_type, innermost first - then runs the
- * state's own exit hooks. Events enter at the root and descend: the
+ * child line); leaving it leaves the child's active state first,
+ * innermost first, then runs the state's own exit hooks. The hooks of
+ * an edge see what is active on its other side, at whatever level (see
+ * the observer contract), so a value that stays the same while the
+ * machine moves between levels is not notified. Events enter at the root and descend: the
  * active sub-state gets an event first, what it handles counts as
  * fired (process() returns true) without touching the parent, what it
  * does not - no row, or every guard refused - is tried against the
@@ -193,18 +195,36 @@
  *                                       transition
  *   template<typename FROM, typename TO, typename MACHINE>
  *   void onExitFrom(MACHINE&);        - the edge forms of the same three
- *   void onEnterFrom(MACHINE&);         hooks; on machine construction the
+ *   void onEnterFrom(MACHINE&);         hooks; on the root's construction
  *   template<typename FROM, typename EVENT, typename TO, typename MACHINE>
- *   void onTransitionFrom(MACHINE&);    initial state is entered once with
- *                                       FROM = mtl::nil_type; when a parent
- *                                       leaves a composite state, the
- *                                       child's active state is left once
- *                                       with TO = mtl::nil_type
+ *   void onTransitionFrom(MACHINE&);    the initial state is entered once
+ *                                       with FROM = mtl::nil_type
  *   Where both forms exist the edge form is used for the edges the
  *   observer has it for. A from<any_state> transition fires through one
  *   shared body per (event, target); a hook of the edge is delivered per
  *   possible source through a switch on the state left - the flash cost
- *   of asking for the edge
+ *   of asking for the edge.
+ *   Across levels, onExitFrom / onEnterFrom see what is active on the
+ *   other side of the edge:
+ *     - a composite state as fsm::within<COMPOSITE, STATE>, STATE the
+ *       state active inside it: its child's initial state where the
+ *       composite is entered (the TO of the state left), the state left
+ *       inside it where it is left (the FROM of the state entered).
+ *       Delivered per state inside through a switch on the child's
+ *       state - the same flash cost; an observer without the form for
+ *       a within<> gets the hook of the edge with the composite itself
+ *     - a sub-state entered or left with its composite: the parent's
+ *       state on the other side of the composite's edge - the FROM of
+ *       the child's initial state, the TO of the child's state left
+ *   mtl::nil_type stands where the other side is not known as a type:
+ *   below the first level under the edge, after a from<any_state>
+ *   transition (its source is known by index only), and where the
+ *   parent's state is also a state of the child's own table. A value
+ *   suppressed on one side of a boundary is suppressed on the other.
+ *   An observer whose work belongs to one level - a timer slot, a trace
+ *   line - reads the other side with fsm::at_level_t<STATE, MACHINE>:
+ *   the composite for a within<>, mtl::nil_type for another level's
+ *   state
  *   template<typename TABLE> static constexpr void validate();
  *                                  - invoked at machine instantiation: the
  *                                    place for an observer's compile-time

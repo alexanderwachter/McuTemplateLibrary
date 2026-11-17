@@ -139,6 +139,92 @@ concept annotated = concepts::state<STATE> && requires {
 template<typename STATE>
 concept valued = concepts::state<STATE> && requires(STATE const& state) { state.values(); };
 
+// Two annotation sets as one: the outer's types, then the inner's
+template<typename OUTER, typename INNER>
+struct joined_annotations;
+
+template<typename... Ts, typename... Us>
+struct joined_annotations<annotation_set<Ts...>, annotation_set<Us...>>
+    : std::type_identity<annotation_set<Ts..., Us...>> {};
+
+template<typename OUTER, typename INNER>
+using joined_annotations_t =
+    typename joined_annotations<std::remove_cvref_t<OUTER>, std::remove_cvref_t<INNER>>::type;
+
+// The annotations of a composite state and of the state active inside
+// it as one set: an annotation type lives on one level of a nesting
+// path (annotation_levels_exclusive), so the two never share a type
+template<concepts::state COMPOSITE, concepts::state STATE>
+struct annotations_within {};
+
+template<annotated COMPOSITE, concepts::state STATE>
+struct annotations_within<COMPOSITE, STATE> {
+    static constexpr auto annotations = COMPOSITE::annotations;
+};
+
+template<concepts::state COMPOSITE, annotated STATE>
+struct annotations_within<COMPOSITE, STATE> {
+    static constexpr auto annotations = STATE::annotations;
+};
+
+template<annotated COMPOSITE, annotated STATE>
+struct annotations_within<COMPOSITE, STATE> {
+    static constexpr joined_annotations_t<decltype(COMPOSITE::annotations),
+                                          decltype(STATE::annotations)>
+        annotations{std::tuple_cat(COMPOSITE::annotations.values, STATE::annotations.values)};
+};
+
+} // namespace internal
+
+// One side of an edge leaving or entering a composite state, as the
+// hooks of the edge see it: the composite with the state active inside
+// it - the child's state left when the composite is left, its initial
+// state when it is entered. It carries the annotations of both, so an
+// observer comparing annotations compares what was active with what
+// becomes active, at whatever level each value lives
+template<concepts::state COMPOSITE, concepts::state STATE>
+struct within : internal::annotations_within<COMPOSITE, STATE> {};
+
+namespace internal {
+
+template<typename T>
+struct is_within : std::false_type {};
+
+template<concepts::state COMPOSITE, concepts::state STATE>
+struct is_within<within<COMPOSITE, STATE>> : std::true_type {};
+
+template<typename T>
+inline constexpr bool is_within_v = is_within<T>::value;
+
+// The outer state: the composite of a within<COMPOSITE, STATE>, any
+// other state itself
+template<concepts::state STATE>
+struct outer_state : std::type_identity<STATE> {};
+
+template<concepts::state COMPOSITE, concepts::state STATE>
+struct outer_state<within<COMPOSITE, STATE>> : std::type_identity<COMPOSITE> {};
+
+template<concepts::state STATE>
+using outer_state_t = typename outer_state<STATE>::type;
+
+} // namespace internal
+
+// A hook's FROM or TO as MACHINE's own level sees it: a state of its
+// table as it is, a composite with the state inside it as the
+// composite, a state of another level - the parent's state a child's
+// state is entered from or left for - as mtl::nil_type. For observers
+// whose work belongs to one level: a timer slot, a trace line
+template<concepts::state STATE, typename MACHINE>
+struct at_level
+    : std::conditional<mtl::has_a_v<typename MACHINE::enabled_table::states,
+                                    internal::outer_state_t<STATE>>,
+                       internal::outer_state_t<STATE>, mtl::nil_type> {};
+
+template<concepts::state STATE, typename MACHINE>
+using at_level_t = typename at_level<STATE, MACHINE>::type;
+
+namespace internal {
+
 template<valued STATE>
 constexpr auto instanceValues(STATE const& state)
 {
@@ -373,7 +459,12 @@ struct carried_in {
 // for the transitions where they suppress something; everywhere else
 // the machine takes onExit / onEnter, which notify every value, and
 // the same values arrive. A wildcard is no different: the machine
-// tells its sources with a hook of the edge apart.
+// tells its sources with a hook of the edge apart. Nor is a level
+// boundary: the other side of an edge is what is active there - a
+// composite state with the state inside it (fsm::within), the parent's
+// state for a sub-state entered or left with its composite - so a
+// value that stays the same while the machine moves between levels is
+// not notified either.
 //
 // An observer watching an annotation no state carries is wired to
 // nothing, silently (a renamed annotation, a typo in a type). An

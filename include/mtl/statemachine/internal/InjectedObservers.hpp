@@ -57,6 +57,29 @@ using wildcard_sources_with_transition_from =
                   is_wildcard_source_with_transition_from<OBSERVER, TRANSITIONS, EVENT, NEW_STATE,
                                                           MACHINE>::template pred>;
 
+// The states inside COMPOSITE (INSIDE: its child's states) for which
+// OBSERVER has the edge form of the hook entering NEW_STATE from
+// within<COMPOSITE, STATE>
+template<concepts::observer OBSERVER, concepts::state COMPOSITE, concepts::state NEW_STATE,
+         typename MACHINE>
+struct has_enter_from_within {
+    template<concepts::state STATE>
+    struct pred : std::bool_constant<
+                      has_enter_from<OBSERVER, within<COMPOSITE, STATE>, NEW_STATE, MACHINE>> {};
+};
+
+template<concepts::observer OBSERVER, concepts::state COMPOSITE, concepts::state NEW_STATE,
+         mtl::concepts::typelist INSIDE, typename MACHINE>
+using inside_states_with_enter_from =
+    mtl::filter_t<INSIDE,
+                  has_enter_from_within<OBSERVER, COMPOSITE, NEW_STATE, MACHINE>::template pred>;
+
+template<typename OBSERVER, typename COMPOSITE, typename NEW_STATE, typename INSIDE,
+         typename MACHINE>
+concept has_enter_hook_from_composite =
+    has_enter_hook<OBSERVER, COMPOSITE, NEW_STATE, MACHINE> ||
+    !mtl::empty_v<inside_states_with_enter_from<OBSERVER, COMPOSITE, NEW_STATE, INSIDE, MACHINE>>;
+
 template<typename OBSERVER, typename TRANSITIONS, typename EVENT, typename NEW_STATE,
          typename MACHINE>
 concept has_enter_hook_after_wildcard =
@@ -147,6 +170,23 @@ public:
                                                           MACHINE>...>{});
     }
 
+    // --- the entry side of an edge leaving a composite state ----------------
+    // What was active inside the composite is only known by its index in
+    // its child's states, INSIDE. An observer's hook of the edge from
+    // within<COMPOSITE, STATE> is taken where it has one for the state
+    // that was inside - through a compare chain over those states - the
+    // hook of the edge from the composite itself otherwise
+
+    template<concepts::state COMPOSITE, concepts::state NEW_STATE,
+             mtl::concepts::typelist INSIDE, typename MACHINE>
+    void deliverEnterHooksFromComposite(MACHINE& machine, std::size_t state_inside)
+    {
+        deliverEnterHooksFromCompositeTo<COMPOSITE, NEW_STATE, INSIDE>(
+            machine, state_inside,
+            hooked_indices_t<has_enter_hook_from_composite<OBSERVERs, COMPOSITE, NEW_STATE,
+                                                           INSIDE, MACHINE>...>{});
+    }
+
     // --- the entry side of a from<any_state> transition ---------------------
     // The state left is only known by its index in the machine's states.
     // As on an exact edge, an observer's hook of the edge is taken where
@@ -195,6 +235,16 @@ private:
         (transitionHook<FROM_STATE, EVENT, TO_STATE>(std::get<INDEXs>(observers_), machine), ...);
     }
 
+    template<concepts::state COMPOSITE, concepts::state NEW_STATE,
+             mtl::concepts::typelist INSIDE, typename MACHINE, std::size_t... INDEXs>
+    void deliverEnterHooksFromCompositeTo(MACHINE& machine, std::size_t state_inside,
+                                          std::index_sequence<INDEXs...>)
+    {
+        (enterHookFromComposite<COMPOSITE, NEW_STATE, INSIDE>(std::get<INDEXs>(observers_),
+                                                              machine, state_inside),
+         ...);
+    }
+
     template<concepts::event EVENT, concepts::state NEW_STATE, typename MACHINE,
              std::size_t... INDEXs>
     void deliverEnterHooksAfterWildcardTo(MACHINE& machine, std::size_t state_left,
@@ -213,6 +263,37 @@ private:
         (transitionHookAfterWildcard<EVENT, NEW_STATE>(
              std::get<INDEXs>(observers_), machine, state_left),
          ...);
+    }
+
+    // The hook of the edge from within the composite for the states the
+    // observer has it for, the hook of the edge from the composite for
+    // the rest
+    template<concepts::state COMPOSITE, concepts::state NEW_STATE,
+             mtl::concepts::typelist INSIDE, concepts::observer OBSERVER, typename MACHINE>
+    void enterHookFromComposite(OBSERVER& observer, MACHINE& machine,
+                                [[maybe_unused]] std::size_t state_inside)
+    {
+        if (enterHookFromStateInside<COMPOSITE, NEW_STATE, INSIDE>(
+                observer, machine, state_inside,
+                inside_states_with_enter_from<OBSERVER, COMPOSITE, NEW_STATE, INSIDE,
+                                              MACHINE>{})) {
+            return;
+        }
+        enterHook<COMPOSITE, NEW_STATE>(observer, machine);
+    }
+
+    // Whether the state inside was one of STATEs, its hook delivered
+    template<concepts::state COMPOSITE, concepts::state NEW_STATE,
+             mtl::concepts::typelist INSIDE, concepts::observer OBSERVER, typename MACHINE,
+             concepts::state... STATEs>
+    bool enterHookFromStateInside(OBSERVER& observer, MACHINE& machine,
+                                  [[maybe_unused]] std::size_t state_inside,
+                                  mtl::typelist<STATEs...>)
+    {
+        return ((state_inside == mtl::index_of_v<STATEs, INSIDE> &&
+                 (observer.template onEnterFrom<within<COMPOSITE, STATEs>, NEW_STATE>(machine),
+                  true)) ||
+                ...);
     }
 
     // The hook of the edge for the sources the observer has it for, the

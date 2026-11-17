@@ -291,6 +291,42 @@ member functions and hooks (`onEnter`, `onEnterFrom`, `notifyEntry`,
   `parent_contexts_declared_in_submachine` (some state of the
   sub-table or the submachines inside it declares it). Tests:
   namespace `Nested`.
+- Edges across levels (2026-11-09): the hooks of an edge see what is
+  active on its other side, so `fsm::observing` suppresses a value that
+  stays the same while the machine moves between levels (a state's
+  annotation read as what the state *needs* - a peripheral running -
+  must not repeat its command when a sub-state with the same need hands
+  back to a parent state with it). No new hook names - the observer
+  does not care which level the other side lives on. A composite side
+  is `fsm::within<COMPOSITE, STATE>` (Observing.hpp: a state-like type
+  whose `annotations` are both sets, `internal::joined_annotations_t`;
+  disjoint by `annotation_levels_exclusive`). On an exact edge OLD ->
+  NEW (`changeState`): OLD's exit sees `within<NEW, NEW's child
+  initial>` (`left_for_t`), the child's initial state is entered from
+  OLD (`child_entered_from_t`, `enterChild<FROM>`, the child
+  constructor's `type_identity<FROM>`); OLD's child's state is left for
+  NEW (`child_left_for_t`, `leaveChild<TO>` -> `leaveActiveState<TO>`,
+  named only where an `onExitFrom` asks: `wildcard_exit_target_t`), NEW
+  is entered from `within<OLD, state inside>` - the inside state known by
+  index (`childStateIndex()`, read before the leave), delivered by a
+  compare chain like a wildcard's sources
+  (`deliverEnterHooksFromComposite`). Both sides of a boundary look
+  across it or neither does, so suppression stays paired: the child is
+  shown the parent's state only where that is none of its own states
+  (`shown_inside` - a hook could not tell them apart), wildcards look
+  across nothing (source by index only), nor do levels below the first
+  under the edge (`mtl::nil_type`). An observer without the edge form
+  for a `within<>` gets the edge form for the composite
+  (`has_*_from_outer`, `internal::outer_state_t`, also in
+  `exitHook`/`enterHook` - so `ObserverGroup` members keep theirs).
+  Per-level observers read the other side with `fsm::at_level_t<STATE,
+  MACHINE>` (composite for `within<>`, `nil_type` for another level):
+  `fsm::deadlined` (a phase belongs to one level; constrained away from
+  `within<>` so it pays no chain) and `fsm::tracing` (the start line:
+  entered from no state of its own). Rejected: separate `onExitAcross`
+  / `onEnterAcross` hooks (the author: the observer should not know such
+  a detail); a runtime latch of the last value in the observer.
+  Not measured on pd_drp. Tests: namespace `AcrossLevels`.
 - Final states and emitted events (2026-10-01): `fsm::final<STATE>` is
   a table entry like `initial<>` (`internal::is_final_role`,
   `is_table_role`; `transition_table::final_states`,

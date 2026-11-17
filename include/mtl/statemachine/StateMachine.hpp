@@ -73,17 +73,19 @@ public:
 
     // A child machine, built by its parent with the contexts it inherits
     // and started at FIRST: the sub-table's initial state, or the one
-    // its composite state names
-    template<concepts::state FIRST, mtl::concepts::typelist PARENT_DECLARED,
+    // its composite state names. FROM: the parent's state the composite
+    // was entered from, mtl::nil_type where the parent does not know it
+    // as a type
+    template<concepts::state FIRST, concepts::state FROM, mtl::concepts::typelist PARENT_DECLARED,
              mtl::concepts::typelist PARENT_INHERITED>
-    StateMachine(std::type_identity<FIRST>,
+    StateMachine(std::type_identity<FIRST>, std::type_identity<FROM>,
                  internal::MachineContexts<PARENT_DECLARED, PARENT_INHERITED>& parent_contexts,
                  internal::InjectedObservers<OBSERVERs...> const& observers)
         : contexts_(parent_contexts), observers_(observers),
           current_(std::make_from_tuple<state_variant>(
               contexts_.template initialArgumentsOf<FIRST, alternative_t<FIRST>>()))
     {
-        enterInitialState<FIRST>();
+        enterInitialState<FIRST, FROM>();
     }
 
     // Observers may keep the machine's address beyond a hook
@@ -301,7 +303,7 @@ private:
             changeState<STATE, TO_STATE>(state);
         }
         notifyObservers<STATE, EVENT, TO_STATE>();
-        enterSubmachine<TO_STATE>();
+        enterSubmachine<TO_STATE, child_entered_from_t<STATE, TO_STATE>>();
         return internal::is_internal_v<TRANSITION> ? reaction::in_place : reaction::state_entered;
     }
 
@@ -309,18 +311,81 @@ private:
     template<concepts::state OLD_STATE, concepts::state NEW_STATE, concepts::event EVENT>
     void changeState(alternative_t<OLD_STATE>& state, EVENT const& event)
     {
-        leaveState<OLD_STATE, NEW_STATE>(state);
+        std::size_t const inside = stateInside<OLD_STATE>(state);
+        leaveState<OLD_STATE, left_for_t<OLD_STATE, NEW_STATE>,
+                   child_left_for_t<OLD_STATE, NEW_STATE>>(state);
         emplaceNewState<NEW_STATE>(event);
-        enterState<OLD_STATE, NEW_STATE>();
+        enterState<OLD_STATE, NEW_STATE>(inside);
     }
 
     // Instantiated once per edge, shared by every event triggering it
     template<concepts::state OLD_STATE, concepts::state NEW_STATE>
     void changeState(alternative_t<OLD_STATE>& state)
     {
-        leaveState<OLD_STATE, NEW_STATE>(state);
+        std::size_t const inside = stateInside<OLD_STATE>(state);
+        leaveState<OLD_STATE, left_for_t<OLD_STATE, NEW_STATE>,
+                   child_left_for_t<OLD_STATE, NEW_STATE>>(state);
         emplaceNewState<NEW_STATE>();
-        enterState<OLD_STATE, NEW_STATE>();
+        enterState<OLD_STATE, NEW_STATE>(inside);
+    }
+
+    // --- an edge across a level boundary ------------------------------------
+    // The hooks of an edge see what is active on its other side: a
+    // composite state as within<COMPOSITE, STATE> - its child's initial
+    // state when entered, the state inside when left - and a sub-state
+    // entered or left with its composite sees the parent's state on the
+    // other side of the composite's edge. Both sides of a boundary look
+    // across it or neither does, so a value suppressed on one is
+    // suppressed on the other: the child is shown the parent's state
+    // only where that is none of its own states (a hook could not tell
+    // the two apart), and a wildcard - its source known by index only -
+    // looks across no boundary
+
+    // Is the child of COMPOSITE shown STATE, on the other side of an
+    // edge of COMPOSITE?
+    template<concepts::state STATE, concepts::state COMPOSITE>
+    struct shown_inside : std::false_type {};
+
+    template<concepts::state STATE, internal::composite COMPOSITE>
+    struct shown_inside<STATE, COMPOSITE>
+        : std::bool_constant<!mtl::has_a_v<
+              typename child_machine_of<COMPOSITE>::type::enabled_table::states, STATE>> {};
+
+    // What OLD_STATE's exit hooks see as the state left for
+    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+    struct left_for : std::type_identity<NEW_STATE> {};
+
+    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+        requires shown_inside<OLD_STATE, NEW_STATE>::value
+    struct left_for<OLD_STATE, NEW_STATE>
+        : std::type_identity<within<
+              NEW_STATE, internal::submachine_initial_t<
+                             NEW_STATE, typename child_machine_of<NEW_STATE>::type::enabled_table>>> {
+    };
+
+    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+    using left_for_t = typename left_for<OLD_STATE, NEW_STATE>::type;
+
+    // What the state inside OLD_STATE is left for, and what the state
+    // inside NEW_STATE is entered from
+    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+    using child_left_for_t =
+        std::conditional_t<shown_inside<NEW_STATE, OLD_STATE>::value, NEW_STATE, mtl::nil_type>;
+
+    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+    using child_entered_from_t =
+        std::conditional_t<shown_inside<OLD_STATE, NEW_STATE>::value, OLD_STATE, mtl::nil_type>;
+
+    // The state active inside a composite state about to be left, by its
+    // index in the child's states
+    template<concepts::state STATE>
+    [[nodiscard]] static std::size_t stateInside([[maybe_unused]] alternative_t<STATE> const& state)
+    {
+        if constexpr (internal::composite<STATE>) {
+            return state.childStateIndex();
+        } else {
+            return 0;
+        }
     }
 
     // --- a from<any_state> transition ---------------------------------------
@@ -367,9 +432,11 @@ private:
         }(std::index_sequence_for<WILDCARDs...>{});
     }
 
-    // The target the exit hooks of a wildcard see: the real one where an
-    // observer's onExitFrom asks for it, none otherwise - then every
-    // wildcard of the machine shares one leave body with the child's
+    // The target the exit hooks see where the active state is left by a
+    // visit - a wildcard's source, the child's state when its composite
+    // is left: the real one where an observer's onExitFrom asks for it,
+    // none otherwise - then every such leave of the machine shares one
+    // body
     template<concepts::state TO>
     using wildcard_exit_target_t = std::conditional_t<
         injected_observers::template any_exit_hook_from<typename TRANSITIONS::states, TO,
@@ -405,14 +472,17 @@ private:
 
     // --- the steps of a state change ----------------------------------------
 
-    // A composite state's child machine is left before the state itself
-    template<concepts::state OLD_STATE, concepts::state NEW_STATE>
+    // A composite state's child machine is left before the state itself,
+    // its active state for CHILD_LEFT_FOR. LEFT_FOR: what the exit hooks
+    // see as the state left for
+    template<concepts::state OLD_STATE, concepts::state LEFT_FOR,
+             concepts::state CHILD_LEFT_FOR = mtl::nil_type>
     void leaveState([[maybe_unused]] alternative_t<OLD_STATE>& state)
     {
         if constexpr (internal::composite<OLD_STATE>) {
-            state.leaveChild();
+            state.template leaveChild<CHILD_LEFT_FOR>();
         }
-        observers_.template deliverExitHooks<OLD_STATE, NEW_STATE>(*this);
+        observers_.template deliverExitHooks<OLD_STATE, LEFT_FOR>(*this);
     }
 
     template<concepts::state NEW_STATE, typename... ARGs>
@@ -425,10 +495,18 @@ private:
             contexts_.template contextsOf<NEW_STATE>());
     }
 
+    // inside: the index of the state that was active inside OLD_STATE,
+    // where that is a composite
     template<concepts::state OLD_STATE, concepts::state NEW_STATE>
-    void enterState()
+    void enterState([[maybe_unused]] std::size_t inside)
     {
-        observers_.template deliverEnterHooks<OLD_STATE, NEW_STATE>(*this);
+        if constexpr (shown_inside<NEW_STATE, OLD_STATE>::value) {
+            observers_.template deliverEnterHooksFromComposite<
+                OLD_STATE, NEW_STATE,
+                typename child_machine_of<OLD_STATE>::type::enabled_table::states>(*this, inside);
+        } else {
+            observers_.template deliverEnterHooks<OLD_STATE, NEW_STATE>(*this);
+        }
     }
 
     template<concepts::state FROM_STATE, concepts::event EVENT, concepts::state TO_STATE>
@@ -438,12 +516,13 @@ private:
     }
 
     // A composite state's child machine is entered after the state
-    // itself, from this machine's contexts and observers
-    template<concepts::state STATE>
+    // itself, from this machine's contexts and observers; its initial
+    // state is entered from FROM
+    template<concepts::state STATE, concepts::state FROM = mtl::nil_type>
     void enterSubmachine()
     {
         if constexpr (internal::composite<STATE>) {
-            activeComposite<STATE>()->enterChild(contexts_, observers_);
+            activeComposite<STATE>()->template enterChild<FROM>(contexts_, observers_);
         }
     }
 
@@ -463,22 +542,31 @@ private:
 
     // --- the first state entered, the last one left -------------------------
 
-    template<concepts::state FIRST = initial_state>
+    // FROM: mtl::nil_type for a root, the parent's state for a child
+    template<concepts::state FIRST = initial_state, concepts::state FROM = mtl::nil_type>
     void enterInitialState()
     {
         beginProcessing();
-        enterState<mtl::nil_type, FIRST>();
+        observers_.template deliverEnterHooks<FROM, FIRST>(*this);
         enterSubmachine<FIRST>();
         endProcessing();
     }
 
-    // What a parent machine does to its child before destroying it; a
-    // root's destructor runs no hooks
+    // What a parent machine does to its child before destroying it, the
+    // composite left for TO; a root's destructor runs no hooks
+    template<concepts::state TO = mtl::nil_type>
     void leaveActiveState()
     {
         beginProcessing();
-        leaveActiveStateFor<mtl::nil_type>();
+        leaveActiveStateFor<wildcard_exit_target_t<TO>>();
         endProcessing();
+    }
+
+    // For the composite state holding this machine, by index in the
+    // states of this machine
+    [[nodiscard]] std::size_t activeStateIndex() const
+    {
+        return current_.index();
     }
 
     // --- annotation query ---------------------------------------------------

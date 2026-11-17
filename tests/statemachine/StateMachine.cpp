@@ -1584,6 +1584,112 @@ static_assert(mtl::empty_v<
 
 } // namespace Final
 
+// The hooks of an edge across a level boundary see what is active on
+// the other side: an annotation that stays the same while the machine
+// moves into or out of a composite state is not notified
+namespace AcrossLevels {
+
+struct go {};
+struct back {};
+struct tick {};
+struct reset {};
+
+struct light {
+    bool on;
+    constexpr bool operator==(light const&) const = default;
+};
+struct glow {
+    bool on;
+    constexpr bool operator==(glow const&) const = default;
+};
+
+// inside the composite: the light changes, warming starts lit
+struct warming {
+    static constexpr auto annotations = fsm::annotate(light{true});
+};
+struct cooling {
+    static constexpr auto annotations = fsm::annotate(light{false});
+};
+
+struct phase_table : fsm::transition_table<
+    fsm::transition<fsm::from<warming>, fsm::on<tick>, fsm::to<cooling>>,
+    fsm::transition<fsm::from<cooling>, fsm::on<tick>, fsm::to<warming>>> {};
+
+// the composite carries only its own glow; the light lives one level up
+// in lit and dark, one level down in the phase
+struct phase {
+    using submachine                  = phase_table;
+    static constexpr auto annotations = fsm::annotate(glow{true});
+};
+struct lit {
+    static constexpr auto annotations = fsm::annotate(light{true});
+};
+struct dark {
+    static constexpr auto annotations = fsm::annotate(light{false});
+};
+
+struct levels_table : fsm::transition_table<
+    fsm::transition<fsm::from<lit>,   fsm::on<go>,    fsm::to<phase>>,
+    fsm::transition<fsm::from<lit>,   fsm::on<tick>,  fsm::to<dark>>,
+    fsm::transition<fsm::from<dark>,  fsm::on<go>,    fsm::to<phase>>,
+    fsm::transition<fsm::from<phase>, fsm::on<back>,  fsm::to<lit>>,
+    fsm::transition<fsm::from<fsm::any_state>, fsm::on<reset>, fsm::to<lit>>> {};
+
+struct light_watcher : fsm::observing<light_watcher> {
+    using observes = fsm::annotations<light, glow>;
+
+    void notifyEntry(light value) { log.push_back(value.on ? "enter light on" : "enter light off"); }
+    void notifyExit(light value) { log.push_back(value.on ? "exit light on" : "exit light off"); }
+    void notifyEntry(glow) { log.push_back("enter glow"); }
+    void notifyExit(glow) { log.push_back("exit glow"); }
+
+    std::vector<std::string> log;
+};
+
+using levels_machine = fsm::StateMachine<levels_table, light_watcher>;
+
+// within<> carries both sets
+static_assert(fsm::within<phase, warming>::annotations.get<light>() == light{true});
+static_assert(fsm::within<phase, warming>::annotations.get<glow>() == glow{true});
+struct plain_composite {
+    using submachine = phase_table;
+};
+struct plain_inside {};
+static_assert(!fsm::internal::annotated<fsm::within<plain_composite, plain_inside>>);
+
+// what one level sees of the other side
+static_assert(std::is_same_v<fsm::at_level_t<lit, levels_machine>, lit>);
+static_assert(std::is_same_v<fsm::at_level_t<fsm::within<phase, cooling>, levels_machine>, phase>);
+static_assert(std::is_same_v<fsm::at_level_t<warming, levels_machine>, mtl::nil_type>);
+static_assert(std::is_same_v<fsm::at_level_t<mtl::nil_type, levels_machine>, mtl::nil_type>);
+
+// the hooks of the edges across the boundary exist where they suppress
+static_assert(fsm::internal::has_exit_from<light_watcher, lit, fsm::within<phase, warming>,
+                                           levels_machine>);
+static_assert(fsm::internal::has_enter_from<light_watcher, fsm::within<phase, warming>, lit,
+                                            levels_machine>);
+static_assert(!fsm::internal::has_enter_from<light_watcher, fsm::within<phase, cooling>, lit,
+                                             levels_machine>);
+
+// A raw edge recorder sees the other side as it is
+struct edge_names {
+    template<typename FROM, typename TO, typename MACHINE>
+    void onEnterFrom(MACHINE&)
+    {
+        log.push_back(std::string{mtl::short_name_of<FROM>} + "->" + mtl::short_name_of<TO>);
+    }
+
+    template<typename FROM, typename TO, typename MACHINE>
+    void onExitFrom(MACHINE&)
+    {
+        log.push_back(std::string{mtl::short_name_of<FROM>} + "=>" + mtl::short_name_of<TO>);
+    }
+
+    std::vector<std::string> log;
+};
+
+} // namespace AcrossLevels
+
 // --- runtime checks ---------------------------------------------------------
 
 namespace {
@@ -2873,6 +2979,77 @@ void nestedAnnotationsAreQueriedAndObservedPerLevel()
     check(!sm.annotation<power>().has_value()); // done carries no power
 }
 
+void valueKeptAcrossLevelsIsNotNotified()
+{
+    using namespace AcrossLevels;
+    light_watcher watcher;
+    levels_machine sm{watcher};
+    check(watcher.log == (std::vector<std::string>{"enter light on"}));
+
+    sm.process(go{}); // lit -> phase, starting at warming: the light stays on
+    check(sm.submachine<phase>()->is<warming>());
+    check(watcher.log == (std::vector<std::string>{"enter light on", "enter glow"}));
+
+    sm.process(back{}); // out of warming back to lit: the light stays on
+    check(sm.is<lit>());
+    check(watcher.log == (std::vector<std::string>{"enter light on", "enter glow", "exit glow"}));
+}
+
+void valueChangedAcrossLevelsIsNotified()
+{
+    using namespace AcrossLevels;
+    light_watcher watcher;
+    levels_machine sm{watcher};
+    sm.process(go{});
+    sm.process(tick{}); // warming -> cooling, inside
+    watcher.log.clear();
+
+    sm.process(back{}); // out of cooling to lit: off, then on again
+    check(sm.is<lit>());
+    check(watcher.log ==
+          (std::vector<std::string>{"exit light off", "exit glow", "enter light on"}));
+
+    sm.process(tick{}); // lit -> dark
+    watcher.log.clear();
+
+    sm.process(go{}); // dark -> phase, starting at warming: off, then on
+    check(watcher.log ==
+          (std::vector<std::string>{"exit light off", "enter glow", "enter light on"}));
+}
+
+void wildcardDoesNotLookAcrossLevels()
+{
+    using namespace AcrossLevels;
+    light_watcher watcher;
+    levels_machine sm{watcher};
+    sm.process(go{}); // in warming, lit
+    watcher.log.clear();
+
+    // its source is known by index only: both sides notify, together
+    sm.process(reset{});
+    check(sm.is<lit>());
+    check(watcher.log ==
+          (std::vector<std::string>{"exit light on", "exit glow", "enter light on"}));
+}
+
+void edgeHooksSeeTheOtherSideOfTheBoundary()
+{
+    using namespace AcrossLevels;
+    edge_names names;
+    fsm::StateMachine<levels_table, edge_names> sm{names};
+    check(names.log == (std::vector<std::string>{"nil_type->lit"}));
+
+    sm.process(go{});
+    check(names.log == (std::vector<std::string>{"nil_type->lit", "lit=>within", "lit->phase",
+                                                 "lit->warming"}));
+    names.log.clear();
+
+    sm.process(tick{});
+    names.log.clear();
+    sm.process(back{}); // the state left inside is told where the composite goes
+    check(names.log == (std::vector<std::string>{"cooling=>lit", "phase=>lit", "within->lit"}));
+}
+
 void nestedTimersArmOneSlotPerLevel()
 {
     using namespace Nested;
@@ -3214,6 +3391,10 @@ int statemachineTests()
     nestedLocalEventStaysAtItsLevel();
     nestedWildcardLeavesComposite();
     nestedAnnotationsAreQueriedAndObservedPerLevel();
+    valueKeptAcrossLevelsIsNotNotified();
+    valueChangedAcrossLevelsIsNotified();
+    wildcardDoesNotLookAcrossLevels();
+    edgeHooksSeeTheOtherSideOfTheBoundary();
     nestedTimersArmOneSlotPerLevel();
     nestedTimersInjectedByReferencePerLevel();
     nestedInheritedContextIsTheParentsInstance();

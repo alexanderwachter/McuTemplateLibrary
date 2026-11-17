@@ -56,9 +56,10 @@ inline constexpr char const* transition_printf = MTL_FSM_TRACE_TRANSITION_PRINTF
 
 template<typename DERIVED>
 struct tracing {
-    // Construction only
+    // Construction only: the machine's first state, entered from no
+    // state of its own (a child's from its parent's state)
     template<concepts::state OLD_STATE, concepts::state NEW_STATE, typename MACHINE>
-        requires std::is_same_v<OLD_STATE, mtl::nil_type>
+        requires std::is_same_v<at_level_t<OLD_STATE, MACHINE>, mtl::nil_type>
     void onEnterFrom(MACHINE&)
     {
         auto& self = static_cast<DERIVED&>(*this);

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <mtl/statemachine/Observing.hpp>
 #include <mtl/statemachine/Table.hpp>
 #include <mtl/statemachine/Timeout.hpp>
 #include <mtl/TypelistAlgorithms.hpp>
@@ -248,15 +249,20 @@ struct deadlined : internal::timer_slots<TIMER, LEVELS> {
 
     // Whether the phase continues is a property of the edge (the state
     // left carries the same deadline): the edge hook, per source on a
-    // wildcard
+    // wildcard. A phase belongs to one level - its timer slot, its
+    // fsm::deadline - so the state left counts as this level sees it: a
+    // composite as itself (what was inside it is not asked for, the
+    // machine passes the composite), the parent's state as none
     template<concepts::state OLD_STATE, concepts::state NEW_STATE, typename MACHINE>
+        requires(!internal::is_within_v<OLD_STATE>)
     void onEnterFrom(MACHINE& machine)
     {
+        using left = at_level_t<OLD_STATE, MACHINE>;
         if constexpr (deadlined::remembers_root && MACHINE::depth == 0 &&
                       std::is_same_v<OLD_STATE, mtl::nil_type>) {
             this->template rememberRoot<deadline>(machine); // the root is being constructed
         }
-        if constexpr (internal::continues_deadline_v<OLD_STATE, NEW_STATE>) {
+        if constexpr (internal::continues_deadline_v<left, NEW_STATE>) {
             // the phase's clock keeps running
         } else if constexpr (internal::active_deadline_v<NEW_STATE>) {
             constexpr auto duration =
@@ -266,7 +272,7 @@ struct deadlined : internal::timer_slots<TIMER, LEVELS> {
                           "fsm::deadlined: deadline must be positive and within the 32-bit "
                           "millisecond range");
             this->template arm<deadline>(static_cast<std::uint32_t>(duration.count()), machine);
-        } else if constexpr (internal::active_deadline_v<OLD_STATE>) {
+        } else if constexpr (internal::active_deadline_v<left>) {
             this->timer(MACHINE::depth).stop(); // left the phase: unannotated or the target
         }
     }

@@ -148,19 +148,30 @@ public:
     }
 
     // The child machine's constructor enters its initial state - the
-    // sub-table's, or the one the composite state names. The parent
-    // machine hands in what a child is constructed from
-    template<typename PARENT_CONTEXTS, typename OBSERVERS>
+    // sub-table's, or the one the composite state names - from FROM,
+    // the parent's state the composite was entered from (mtl::nil_type
+    // where that is not known as a type). The parent machine hands in
+    // what a child is constructed from
+    template<concepts::state FROM, typename PARENT_CONTEXTS, typename OBSERVERS>
     void enterChild(PARENT_CONTEXTS& parent_contexts, OBSERVERS const& observers)
     {
         using initial = submachine_initial_t<STATE, typename CHILD::enabled_table>;
-        std::construct_at(&child_.machine, std::type_identity<initial>{}, parent_contexts,
-                          observers);
+        std::construct_at(&child_.machine, std::type_identity<initial>{},
+                          std::type_identity<FROM>{}, parent_contexts, observers);
     }
 
+    // The child's active state is left for TO, the parent's state the
+    // composite is left for (mtl::nil_type where that is not known)
+    template<concepts::state TO>
     void leaveChild()
     {
-        child_.machine.leaveActiveState();
+        child_.machine.template leaveActiveState<TO>();
+    }
+
+    // The child's active state by its index in the child's states
+    [[nodiscard]] std::size_t childStateIndex() const
+    {
+        return child_.machine.activeStateIndex();
     }
 
     [[nodiscard]] CHILD& child()
