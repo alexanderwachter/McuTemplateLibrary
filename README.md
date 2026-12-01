@@ -1,8 +1,8 @@
 # McuTemplateLibrary (mtl)
 
 Header-only C++20 for microcontrollers: typelists and compile-time
-algorithms, and on top of them `fsm`, a template-based state machine
-whose tables are types. Also a Zephyr module, with a trace logger and
+algorithms, and on top of them the registers of a device as types and
+`fsm`, a template-based state machine whose tables are types. Also a Zephyr module, with a trace logger and
 timer policies, and two host tools: a graph generator and a live viewer.
 
 ```
@@ -64,6 +64,43 @@ nested members inside the braces are the compiler's spelling (GCC
 **`Utils.hpp`** - `width_to_uint_t<WIDTH>` / `width_to_int_t<WIDTH>`:
 the smallest fixed-width integer holding WIDTH bits (`bool` for 1);
 the `_exact` forms accept 1, 8, 16, 32, 64 only.
+
+## Registers
+
+`Registers.hpp`, `RegisterAttributes.hpp`, `RegisterOperations.hpp`,
+`RegisterContainers.hpp`: the registers of a device and their contents
+as types. The types say where every bit is; reading and writing a
+content is code the compiler builds from them, so a driver names
+contents and never handles masks or shifts.
+
+- **A register** is `reg<address<T, A>, datatype<D>, ATTRIBUTEs...>`. The
+  address has a value type and a byte order of its own
+  (`address<std::uint16_t, 0x1000, little_endian>`). Attributes:
+  `reset_value<V>`; `register_count<N>` with `big_endian` or
+  `little_endian` for a value over N consecutive addresses; `readonly`,
+  `writeonly`; and bit ranges `reserved<offset<O>, width<W>>`,
+  `unknown_reset<...>` (bits without a known reset value) and
+  `cache_exclude<...>` (bits never taken from a cache, a self-clearing
+  bit for example).
+- **A content** is `content<REG, offset<O>, width<W>, ...>`, a bit field
+  of one register, the whole register by default; `sign` makes it
+  signed, `enum_type<E>` an enum. `multireg_content<content_list<A, B>>`
+  joins contents of several registers into one value.
+- **Containers.** `RegistersContainer<REGISTERS>` holds the raw elements
+  of registers: `get<CONTENT>()`, `set<CONTENT>(value)`,
+  `set(Value<CONTENT>)`, `loadResetValues()`, `getRaw()`.
+  `RegistersView` reads contents from a span, `RegisterCache` keeps the
+  registers whose value is known without a read. `Value<CONTENT>` is a
+  value together with the content it belongs to, and
+  `get_register_list_t<CONTENTS>` the sorted registers some contents
+  need.
+- **Grouping.** `address_groups<REGISTERS>` splits registers into runs
+  of consecutive addresses, one transfer each on a device with auto
+  increment; `each_address<REGISTERS>` gives every register a transfer
+  of its own.
+- **Checked at compile time**: a container's registers share one
+  datatype, the addresses of one access one data type, and a register
+  over several addresses has a byte order.
 
 ## fsm - the state machine
 
